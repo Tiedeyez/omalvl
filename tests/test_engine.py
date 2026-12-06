@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="omalvl-test-")
@@ -1015,26 +1016,60 @@ class QaBatch(unittest.TestCase):
 
     def test_leftovers_are_swept(self):
         base = os.path.dirname(S.STATE)
-        old_tmp, new_tmp = os.path.join(base, ".state.json.bak.aaaa.tmp"), os.path.join(base, ".state.json.bbbb.tmp")
-        for p in (old_tmp, new_tmp):
+        os.makedirs(S.BACKUP_DIR, exist_ok=True)
+        old = time.time() - 7200
+        # our own: exactly what _atomic_write names its temporary file
+        old_tmp = os.path.join(base, ".state.json.bak.a1b2c3d4.tmp")
+        old_rej = os.path.join(base, ".state.json.rejected.zzzzzzzz.tmp")
+        old_bk = os.path.join(S.BACKUP_DIR, ".skills-2026-12-01.json.qwer_123.tmp")
+        new_tmp = os.path.join(base, ".state.json.bbbbbbbb.tmp")
+        # not ours: hidden, ends in .tmp, old, same owner, but not our writer's shape or target
+        foreign = [os.path.join(base, n) for n in (
+            ".notes.tmp", ".state.json.tmp", ".state.json.bak.aaaa.tmp", ".vimrc.a1b2c3d4.tmp",
+            ".state.json.A1B2C3D4.tmp", ".config.json.a1b2c3d4.tmp")]
+        foreign += [os.path.join(S.BACKUP_DIR, n) for n in (
+            ".mine.tmp", ".state.json.a1b2c3d4.tmp", ".skills-x.txt.a1b2c3d4.tmp")]
+        for p in [old_tmp, old_rej, old_bk, new_tmp] + foreign:
             open(p, "w").close()
-        os.utime(old_tmp, (time.time() - 7200,) * 2)
+        for p in [old_tmp, old_rej, old_bk] + foreign:
+            os.utime(p, (old,) * 2)
         aside = []
         for i in range(8):
             p = "%s.corrupt-%d" % (S.STATE, 1000 + i)
             open(p, "w").close()
             os.utime(p, (time.time() - 1000 + i,) * 2)
             aside.append(p)
-        link = os.path.join(base, ".linked.tmp")
+        link = os.path.join(base, ".state.json.l1nkl1nk.tmp")
         os.symlink(S.STATE, link)
-        os.utime(link, (time.time() - 7200,) * 2, follow_symlinks=False)
+        os.utime(link, (old,) * 2, follow_symlinks=False)
         S._sweep_leftovers()
-        self.assertFalse(os.path.exists(old_tmp))
-        self.assertTrue(os.path.exists(new_tmp))
+        self.assertEqual([os.path.exists(p) for p in (old_tmp, old_rej, old_bk)], [False] * 3)
+        self.assertTrue(os.path.exists(new_tmp))                       # ours, but still fresh
+        self.assertEqual([p for p in foreign if not os.path.exists(p)], [])   # nobody else's
         self.assertEqual([os.path.exists(p) for p in aside], [False] * 3 + [True] * 5)
         self.assertTrue(os.path.islink(link) and os.path.exists(S.STATE))
-        for p in [new_tmp, link] + aside[3:]:
+        for p in [new_tmp, link] + aside[3:] + foreign:
             os.remove(p)
+
+    def test_the_sweep_recognises_what_the_writer_really_leaves(self):
+        """The cleanup rule and the writer must agree on the temporary file's name."""
+        seen = []
+        real = os.replace
+
+        def spy(src, dst):
+            seen.append((os.path.basename(src), os.path.dirname(src)))
+            return real(src, dst)
+
+        os.makedirs(S.BACKUP_DIR, exist_ok=True)
+        targets = [S.STATE, S.BACKUP, S.STATE + ".rejected",
+                   os.path.join(S.BACKUP_DIR, "skills-2026-12-05.json"),
+                   os.path.join(S.BACKUP_DIR, "skills-before-update-20261205-101500.json")]
+        with mock.patch.object(S.os, "replace", spy):
+            for t in targets:
+                S._atomic_write(t, "{}")
+        self.assertEqual(len(seen), len(targets))
+        for name, folder in seen:
+            self.assertTrue(S._own_tmp(name, folder), name)
 
     def test_a_relative_offsite_folder_is_ignored(self):
         old = S.OFFSITE

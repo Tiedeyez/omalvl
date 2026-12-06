@@ -656,6 +656,25 @@ def _scrub_legacy_backup(path):
 
 KEEP_CORRUPT = 5
 
+# What _atomic_write's temporary file is called: ".<target>.<8 chars from mkstemp>.tmp".
+# Only a name of exactly this shape, for a target this program itself writes in that folder,
+# is ours to clean up. Anything else that happens to be hidden and end in .tmp (an editor's
+# file, something the user put there) is not, and is left alone.
+_TMP_SHAPE = re.compile(r"^\.(?P<target>.+)\.[a-z0-9_]{8}\.tmp$")
+_BACKUP_TARGET = re.compile(r"^skills-[A-Za-z0-9._-]{1,80}\.json$")
+
+
+def _own_tmp(name, folder):
+    """True if `name`, found in `folder`, is a temporary file _atomic_write left behind."""
+    m = _TMP_SHAPE.match(name)
+    if not m:
+        return False
+    target = m.group("target")
+    if os.path.realpath(folder) == os.path.realpath(BACKUP_DIR):
+        return bool(_BACKUP_TARGET.match(target))
+    return target in (os.path.basename(STATE), os.path.basename(BACKUP),
+                      os.path.basename(STATE) + ".rejected")
+
 
 def _sweep_leftovers(now=None):
     """Housekeeping at daemon start: a write cut short by a power-off leaves its temporary file
@@ -678,7 +697,7 @@ def _sweep_leftovers(now=None):
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_uid != me:
                 continue
-            if e.name.startswith(".") and e.name.endswith(".tmp") and now - st.st_mtime > 3600:
+            if _own_tmp(e.name, folder) and now - st.st_mtime > 3600:
                 try:
                     os.unlink(e.path)
                 except OSError:
